@@ -260,6 +260,19 @@
     .department-alert-actions button{border-radius:999px;padding:12px 16px;background:linear-gradient(180deg,#ffd166,#ffb703);color:#172431;font-size:13px;font-weight:900;box-shadow:0 10px 24px rgba(0,0,0,.35)}
     @media(min-width:900px){.department-alert-actions{right:28px;bottom:116px}}
     @media print{.department-alert-actions,.department-alert-modal{display:none!important}}
+  
+    /* New Year 2027: static, lightweight theme */
+    @media screen {
+      :root { --bg:#101923; --panel:#172331; --panel2:#202e3e; --accent:#f4d58a; --accent2:#d8ad53; --muted:#b6c2cf; }
+      body { background:#101923; }
+      .app { background:#111c28; }
+      .topbar { background:#152231; border-bottom:2px solid #c9a45d; }
+      .logo { color:#f4d58a; }
+      .title p { color:#e5c77e; }
+      .result-card { background:#1b2a39; box-shadow:none; }
+      .btn-search, input { box-shadow:none; }
+      .year-edition { display:block; margin-top:5px; color:#f4d58a; font-size:10px; font-weight:700; letter-spacing:1px; }
+    }
   </style>
 </head>
 <body>
@@ -267,7 +280,7 @@
     <header class="topbar">
       <div class="brand">
         <div class="logo">PARISI</div>
-        <div class="title"><h1>Warehouse 2</h1><p>Pallet Location System</p></div>
+        <div class="title"><h1>Warehouse 2</h1><p>Pallet Location System</p><span class="year-edition">HAPPY NEW YEAR 2027</span></div>
       </div>
       <nav class="desktop-nav">
         <a class="active" href="index.html">⌕ Search</a>
@@ -355,7 +368,7 @@
     </section>
 
     <footer class="desktop-footer">
-      <span>© 2026 PARISI - Warehouse 2 Pallet Location System</span>
+      <span>© 2027 PARISI - Warehouse 2 Pallet Location System</span>
       <span class="connected">● Connected to Google Sheets</span>
     </footer>
   </main>
@@ -800,6 +813,33 @@
     const W1_ALERT_TOPIC = "parisi-wh-alerts-7755a3068462dd5e6fc77f9e";
     const W1_ALERT_URL = "https://ntfy.sh/" + W1_ALERT_TOPIC;
 
+    // Publish JSON as a simple cross-origin request, avoiding custom-header preflight.
+    async function publishAlert(topic, title, message) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      try {
+        const response = await fetch('https://ntfy.sh/', {
+          method: 'POST',
+          headers: {'Content-Type': 'text/plain;charset=UTF-8'},
+          body: JSON.stringify({topic, title, message, priority: 4, tags: ['warning','package']}),
+          signal: controller.signal
+        });
+        if (!response.ok) {
+          const error = new Error('ntfy HTTP ' + response.status);
+          error.httpStatus = response.status;
+          throw error;
+        }
+      } finally { clearTimeout(timer); }
+    }
+    function alertErrorMessage(error) {
+      const code = error.httpStatus;
+      if (code === 429) return 'Alert limit reached (HTTP 429). Please wait before trying again.';
+      if (code === 401 || code === 403) return 'Alert service denied access (HTTP ' + code + '). Contact Denis.';
+      if (code) return 'Alert service returned HTTP ' + code + '. Contact Denis.';
+      if (error.name === 'AbortError') return 'Alert confirmation timed out. Check ntfy before retrying.';
+      return 'Alert could not be confirmed (network or browser restriction). Check ntfy before retrying.';
+    }
+
     function openW1Alert() {
       const modal = document.getElementById('w1AlertModal');
       const codeInput = document.getElementById('w1Code');
@@ -848,16 +888,7 @@
       status.textContent = 'Sending notification...';
 
       try {
-        const response = await fetch(W1_ALERT_URL, {
-          method: 'POST',
-          headers: {
-            'Title': code ? `W1 MISSING: ${code}` : 'Warehouse 1 Alert',
-            'Priority': 'high',
-            'Tags': 'warning,package'
-          },
-          body: lines.join('\n')
-        });
-        if (!response.ok) throw new Error('Notification service returned ' + response.status);
+        await publishAlert(W1_ALERT_TOPIC, code ? `W1 MISSING: ${code}` : 'Warehouse 1 Alert', lines.join('\n'));
         status.className = 'w1-alert-status ok';
         status.textContent = 'Alert sent successfully.';
         document.getElementById('w1Code').value = '';
@@ -867,7 +898,7 @@
       } catch (error) {
         console.error('W1 alert failed', error);
         status.className = 'w1-alert-status error';
-        status.textContent = 'Could not send the alert. Check internet connection and try again.';
+        status.textContent = alertErrorMessage(error);
       } finally {
         btn.disabled = false;
         btn.textContent = 'SEND ALERT TO DENIS';
@@ -920,17 +951,12 @@
       btn.disabled=true; btn.textContent='SENDING...';
       status.className='w1-alert-status'; status.textContent='Sending notification...';
       try {
-        const response=await fetch('https://ntfy.sh/'+DEPARTMENT_ALERT_TOPICS[department],{
-          method:'POST',
-          headers:{'Title':department+(code?' - '+code:' alert'),'Priority':'high','Tags':'warning,package'},
-          body:lines.join('\n')
-        });
-        if(!response.ok) throw new Error('Notification service returned '+response.status);
+        await publishAlert(DEPARTMENT_ALERT_TOPICS[department], department+(code?' - '+code:' alert'), lines.join('\n'));
         status.className='w1-alert-status ok'; status.textContent='Alert sent successfully to '+department+'.';
         ['departmentCode','departmentLocation','departmentQty','departmentMessage'].forEach(id=>document.getElementById(id).value='');
       } catch(error) {
         console.error('Department alert failed',error);
-        status.className='w1-alert-status error'; status.textContent='Could not send alert. Check internet connection and try again.';
+        status.className='w1-alert-status error'; status.textContent=alertErrorMessage(error);
       } finally { btn.disabled=false; btn.textContent='SEND ALERT TO '+department; }
     }
 
