@@ -392,7 +392,7 @@
   <button class="w1-alert-fab" onclick="openW1Alert()" title="Send missing product alert">⚠ W2 ALERT</button>
   <div id="w1AlertModal" class="w1-alert-modal" onclick="closeW1Alert(event)">
     <div class="w1-alert-card" onclick="event.stopPropagation()">
-      <div class="w1-alert-header"><h2>Warehouse 1 - Missing Product</h2><button class="w1-alert-close" onclick="closeW1Alert()">×</button></div>
+      <div class="w1-alert-header"><h2>Alert to Warehouse 2 (Denis)</h2><button class="w1-alert-close" onclick="closeW1Alert()">×</button></div>
       <div class="w1-alert-body">
         <div class="w1-alert-grid">
           <div><label>Your name</label><input id="w1Name" placeholder="NAME" /></div>
@@ -404,7 +404,7 @@
         </div>
         <div><label>Message</label><textarea id="w1Message" placeholder="Example: Product is missing from this location. Please check Warehouse 2."></textarea></div>
         <button id="w1SendBtn" class="w1-alert-send" onclick="sendW1Alert()">SEND ALERT TO DENIS</button>
-        <div id="w1AlertStatus" class="w1-alert-status"></div>
+        <div id="w1AlertStatus" class="w1-alert-status" aria-live="polite"></div>
       </div>
     </div>
   </div>
@@ -816,35 +816,69 @@
     }
 
 
-    // WAREHOUSE 1 ALERT - isolated addition. Does not change search/map/label logic.
-    const W1_ALERT_TOPIC = "parisi-wh-alerts-7755a3068462dd5e6fc77f9e";
-    const W1_ALERT_URL = "https://ntfy.sh/" + W1_ALERT_TOPIC;
+    // Publish via the deployed Cloudflare Worker; destinations are resolved server-side.
+    const ALERT_RELAY_URL = "https://parisi-alert-relay.ds-carvalho100.workers.dev/alert";
+    const DEPARTMENT_ALERTS = Object.freeze({ W1: true, TAP: true });
 
-    // Publish plain text directly to the topic; metadata travels in the URL.
-    async function publishAlert(topic, title, message) {
+    async function publishAlert(department, title, message) {
+      if (!ALERT_RELAY_URL || !/^https:\/\//i.test(ALERT_RELAY_URL)) {
+        throw Object.assign(new Error('Relay not configured'), { alertCode: 'not_configured' });
+      }
+      if (!['W2', 'W1', 'TAP'].includes(department)) {
+        throw Object.assign(new Error('Invalid destination'), { alertCode: 'invalid_alert' });
+      }
+      if (new TextEncoder().encode(message).length > 4000 ||
+          new TextEncoder().encode(title).length > 200) {
+        throw Object.assign(new Error('Alert too long'), { alertCode: 'invalid_alert' });
+      }
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 15000);
+      const timer = setTimeout(() => controller.abort(), 20000);
       try {
-        const response = await fetch('https://ntfy.sh/' + encodeURIComponent(topic) + '?' + new URLSearchParams({title, priority: '4', tags: 'warning,package'}), {
+        const response = await fetch(ALERT_RELAY_URL, {
           method: 'POST',
-          headers: {'Content-Type': 'text/plain;charset=UTF-8'},
-          body: message,
-          signal: controller.signal
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ channel: department, title, message }),
+          signal: controller.signal,
+          credentials: 'omit',
+          cache: 'no-store'
         });
+        // The Worker returns the upstream ntfy status and response body unchanged.
         if (!response.ok) {
-          const error = new Error('ntfy HTTP ' + response.status);
-          error.httpStatus = response.status;
-          throw error;
+          const code = response.status === 429 ? 'rate_limit' :
+            response.status === 400 ? 'invalid_alert' :
+            response.status === 401 || response.status === 403 ? 'ntfy_denied' :
+            'unconfirmed';
+          throw Object.assign(new Error('Alert not accepted'), {
+            httpStatus: response.status, alertCode: code
+          });
         }
+        let result;
+        try { result = await response.json(); }
+        catch (error) {
+          if (error.name === 'AbortError') throw error;
+          throw Object.assign(new Error('Invalid relay response'), {
+            httpStatus: response.status, alertCode: 'unconfirmed'
+          });
+        }
+        if (!result || result.event !== 'message' ||
+            typeof result.id !== 'string' || !result.id) {
+          throw Object.assign(new Error('Alert not confirmed'), {
+            httpStatus: response.status, alertCode: 'unconfirmed'
+          });
+        }
+        return result.id;
       } finally { clearTimeout(timer); }
     }
     function alertErrorMessage(error) {
-      const code = error.httpStatus;
-      if (code === 429) return 'Alert limit reached (HTTP 429). Please wait before trying again.';
-      if (code === 401 || code === 403) return 'Alert service denied access (HTTP ' + code + '). Contact Denis.';
-      if (code) return 'Alert service returned HTTP ' + code + '. Contact Denis.';
-      if (error.name === 'AbortError') return 'Alert confirmation timed out. Check ntfy before retrying.';
-      return 'Alert could not be confirmed (network or browser restriction). Check ntfy before retrying.';
+      const code = error.alertCode;
+      if (code === 'not_configured') return 'Alert relay is not configured. Contact Denis.';
+      if (code === 'invalid_alert') return 'Alert is too long or invalid. Check the fields.';
+      if (code === 'rate_limit' || error.httpStatus === 429) return 'Alert limit reached. Wait before trying again.';
+      if (code === 'relay_config' || code === 'forbidden' || error.httpStatus === 403) return 'Alert relay access/configuration error. Contact Denis.';
+      if (code === 'ntfy_denied') return 'ntfy denied this alert. Contact Denis.';
+      if (code === 'unconfirmed' || error.name === 'AbortError') return 'Delivery not confirmed. Check ntfy before retrying.';
+      if (code === 'ntfy_error') return 'ntfy rejected the alert. Contact Denis.';
+      return 'Alert could not be confirmed. Check ntfy before retrying or contact Denis.';
     }
 
     function openW1Alert() {
@@ -895,9 +929,9 @@
       status.textContent = 'Sending notification...';
 
       try {
-        await publishAlert(W1_ALERT_TOPIC, code ? `W1 MISSING: ${code}` : 'Warehouse 1 Alert', lines.join('\n'));
+        await publishAlert('W2', code ? `W1 MISSING: ${code}` : 'Warehouse 1 Alert', lines.join('\n'));
         status.className = 'w1-alert-status ok';
-        status.textContent = 'Alert sent successfully.';
+        status.textContent = 'Alert accepted by ntfy.';
         document.getElementById('w1Code').value = '';
         document.getElementById('w1Location').value = '';
         document.getElementById('w1Qty').value = '';
@@ -914,11 +948,10 @@
 
 
 
-    // Separate ntfy topics for W1 and Tapware. Existing W2 topic and functions unchanged.
-    const DEPARTMENT_ALERT_TOPICS = {"W1": "parisi-w1-13066cebb4e1e91ee2c23ced2ee4e1e9", "TAP": "parisi-tap-199e21f95b227e36e9e6782ab2f71eb5"};
+    // Department destinations are resolved by the relay, not by the browser.
     let activeDepartmentAlert = null;
     function openDepartmentAlert(department) {
-      if (!Object.prototype.hasOwnProperty.call(DEPARTMENT_ALERT_TOPICS, department)) return;
+      if (!Object.prototype.hasOwnProperty.call(DEPARTMENT_ALERTS, department)) return;
       activeDepartmentAlert = department;
       document.getElementById('departmentAlertHeading').textContent = department === 'TAP' ? 'Alert to Tapware' : 'Alert to Warehouse 1';
       document.getElementById('departmentSendBtn').textContent = 'SEND ALERT TO ' + department;
@@ -937,7 +970,7 @@
     }
     async function sendDepartmentAlert() {
       const department = activeDepartmentAlert;
-      if (!Object.prototype.hasOwnProperty.call(DEPARTMENT_ALERT_TOPICS, department)) return;
+      if (!Object.prototype.hasOwnProperty.call(DEPARTMENT_ALERTS, department)) return;
       const value = id => document.getElementById(id).value.trim();
       const name = value('departmentName');
       const code = value('departmentCode').toUpperCase();
@@ -958,8 +991,8 @@
       btn.disabled=true; btn.textContent='SENDING...';
       status.className='w1-alert-status'; status.textContent='Sending notification...';
       try {
-        await publishAlert(DEPARTMENT_ALERT_TOPICS[department], department+(code?' - '+code:' alert'), lines.join('\n'));
-        status.className='w1-alert-status ok'; status.textContent='Alert sent successfully to '+department+'.';
+        await publishAlert(department, department+(code?' - '+code:' alert'), lines.join('\n'));
+        status.className='w1-alert-status ok'; status.textContent='Alert accepted by ntfy for '+department+'.';
         ['departmentCode','departmentLocation','departmentQty','departmentMessage'].forEach(id=>document.getElementById(id).value='');
       } catch(error) {
         console.error('Department alert failed',error);
